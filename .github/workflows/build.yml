@@ -23,16 +23,15 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Restore signing key
-        uses: actions/cache@v4
-        with:
-          path: release.keystore
-          key: tissue-keystore-v1
-
-      - name: Create signing key if missing
+      - name: Prepare signing key
         run: |
-          if [ ! -f release.keystore ]; then
-            keytool -genkeypair -keystore release.keystore -storepass tissue123 -keypass tissue123 -alias tissue -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Tissue, O=Tissue, C=BD"
+          kf=$(ls release.keystore.b64* 2>/dev/null | head -n 1)
+          if [ -n "$kf" ]; then
+            base64 -d "$kf" > release.keystore
+            echo "Using the permanent signing key"
+          else
+            echo "release.keystore.b64 is missing, using a temporary key (the app must be uninstalled before installing)"
+            keytool -genkeypair -keystore release.keystore -storetype PKCS12 -storepass tissue123 -keypass tissue123 -alias tissue -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Tissue, O=Tissue, C=BD"
           fi
 
       - name: Generate Android project
@@ -43,13 +42,23 @@ jobs:
           src=$(ls *.html | head -n 1)
           if [ -z "$src" ]; then echo "No html file found in repo"; exit 1; fi
           cp "$src" app/src/main/assets/index.html
+          enc=$(printf '%s' "$src" | sed 's/ /%20/g')
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
-            repositories { google(); mavenCentral(); gradlePluginPortal() }
+            repositories {
+              google()
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              mavenCentral()
+              gradlePluginPortal()
+            }
           }
           dependencyResolutionManagement {
-            repositories { google(); mavenCentral() }
+            repositories {
+              google()
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              mavenCentral()
+            }
           }
           rootProject.name = "Tissue"
           include(":app")
@@ -73,8 +82,8 @@ jobs:
               applicationId 'com.village.tracker'
               minSdk 26
               targetSdk 34
-              versionCode 5
-              versionName '3.0'
+              versionCode 100 + ${{ github.run_number }}
+              versionName '4.${{ github.run_number }}'
             }
             signingConfigs {
               stable {
@@ -97,6 +106,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
             <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
             <application
@@ -340,10 +350,18 @@ jobs:
           import android.webkit.WebViewClient;
           import android.widget.Toast;
           import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
           import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
 
           public class MainActivity extends Activity {
+            private static final String REMOTE = "__REMOTE_URL__";
+            private static final String BASE = "https://tissue.app/";
             private WebView web;
+            private String shown = "";
 
             private class Bridge {
               @JavascriptInterface
@@ -363,18 +381,90 @@ jobs:
               }
             }
 
+            private static String readAll(InputStream in) throws Exception {
+              ByteArrayOutputStream o = new ByteArrayOutputStream();
+              byte[] b = new byte[8192];
+              int n;
+              while ((n = in.read(b)) > 0) o.write(b, 0, n);
+              in.close();
+              return o.toString("UTF-8");
+            }
+
             private String readAsset() {
               try {
-                InputStream in = getAssets().open("index.html");
-                ByteArrayOutputStream o = new ByteArrayOutputStream();
-                byte[] b = new byte[8192];
-                int n;
-                while ((n = in.read(b)) > 0) o.write(b, 0, n);
-                in.close();
-                return o.toString("UTF-8");
+                return readAll(getAssets().open("index.html"));
               } catch (Exception e) {
                 return "<body style='background:#000;color:#fff'><h3>Could not load app: " + e + "</h3></body>";
               }
+            }
+
+            private File cacheFile() {
+              return new File(getFilesDir(), "app.html");
+            }
+
+            private boolean valid(String s) {
+              return s != null && s.length() > 2000 && s.contains("</html>") && s.contains("<script");
+            }
+
+            private String current() {
+              try {
+                SharedPreferences sp = getSharedPreferences("v", 0);
+                int vc = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                if (sp.getInt("vc", 0) != vc) {
+                  cacheFile().delete();
+                  sp.edit().putInt("vc", vc).apply();
+                }
+                File f = cacheFile();
+                if (f.exists()) {
+                  String s = readAll(new FileInputStream(f));
+                  if (valid(s)) return s;
+                }
+              } catch (Exception e) {
+                // use the bundled copy
+              }
+              return readAsset();
+            }
+
+            private void show(String html) {
+              shown = html;
+              web.loadDataWithBaseURL(BASE, html, "text/html", "UTF-8", null);
+            }
+
+            private void checkUpdate() {
+              new Thread(new Runnable() {
+                @Override
+                public void run() {
+                  try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(REMOTE + "?t=" + (System.currentTimeMillis() / 60000)).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(12000);
+                    c.setUseCaches(false);
+                    if (c.getResponseCode() != 200) {
+                      c.disconnect();
+                      return;
+                    }
+                    final String s = readAll(c.getInputStream());
+                    c.disconnect();
+                    if (!valid(s) || s.equals(shown)) return;
+                    File tmp = new File(getFilesDir(), "app.tmp");
+                    FileOutputStream o = new FileOutputStream(tmp);
+                    o.write(s.getBytes("UTF-8"));
+                    o.close();
+                    tmp.renameTo(cacheFile());
+                    runOnUiThread(new Runnable() {
+                      @Override
+                      public void run() {
+                        if (web != null && !isFinishing()) {
+                          show(s);
+                          Toast.makeText(MainActivity.this, "Updated to the latest version", Toast.LENGTH_SHORT).show();
+                        }
+                      }
+                    });
+                  } catch (Exception e) {
+                    // no internet or server busy: keep the current version
+                  }
+                }
+              }).start();
             }
 
             @Override
@@ -416,7 +506,8 @@ jobs:
                   return true;
                 }
               });
-              web.loadDataWithBaseURL("https://tissue.app/", readAsset(), "text/html", "UTF-8", null);
+              show(current());
+              checkUpdate();
             }
 
             @Override
@@ -425,6 +516,9 @@ jobs:
             }
           }
           EOF
+
+          sed -i "s#__REMOTE_URL__#https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/${enc}#" app/src/main/java/com/village/tracker/MainActivity.java
+          grep -n "raw.githubusercontent" app/src/main/java/com/village/tracker/MainActivity.java
 
       - name: Build APK
         run: gradle assembleDebug --no-daemon
