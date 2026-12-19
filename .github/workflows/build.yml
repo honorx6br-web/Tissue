@@ -35,6 +35,8 @@ jobs:
           fi
 
       - name: Generate Android project
+        env:
+          RUN_NO: ${{ github.run_number }}
         run: |
           mkdir -p app/src/main/assets app/src/main/java/com/village/tracker
           mkdir -p app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
@@ -43,7 +45,6 @@ jobs:
           if [ -z "$src" ]; then echo "No html file found in repo"; exit 1; fi
           cp "$src" app/src/main/assets/index.html
           if [ -f adblock.js ]; then cp adblock.js app/src/main/assets/adblock.js; else echo "// no adblock file" > app/src/main/assets/adblock.js; fi
-          enc=$(printf '%s' "$src" | sed 's/ /%20/g')
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -83,8 +84,8 @@ jobs:
               applicationId 'com.village.tracker'
               minSdk 26
               targetSdk 34
-              versionCode 100 + ${{ github.run_number }}
-              versionName '4.${{ github.run_number }}'
+              versionCode 100 + __RUN__
+              versionName '4.__RUN__'
             }
             signingConfigs {
               stable {
@@ -103,6 +104,8 @@ jobs:
             }
           }
           EOF
+
+          sed -i "s/__RUN__/${RUN_NO}/g" app/build.gradle
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -212,6 +215,11 @@ jobs:
           done
           echo '</LinearLayout>'
           } > app/src/main/res/layout/widget.xml
+
+      - name: Generate Java sources
+        run: |
+          src=$(ls *.html | head -n 1)
+          enc=$(printf '%s' "$src" | sed 's/ /%20/g')
 
           cat > app/src/main/java/com/village/tracker/VillageWidget.java <<'EOF'
           package com.village.tracker;
