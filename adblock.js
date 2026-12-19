@@ -2,6 +2,20 @@
   if (window.__tissueAd) return;
   window.__tissueAd = 1;
 
+  // 0) background play: make the page think it is always visible
+  try {
+    var d = document;
+    Object.defineProperty(d, 'hidden', { get: function () { return false; }, configurable: true });
+    Object.defineProperty(d, 'webkitHidden', { get: function () { return false; }, configurable: true });
+    Object.defineProperty(d, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
+    Object.defineProperty(d, 'webkitVisibilityState', { get: function () { return 'visible'; }, configurable: true });
+    d.hasFocus = function () { return true; };
+    ['visibilitychange', 'webkitvisibilitychange'].forEach(function (n) {
+      d.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+      window.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+    });
+  } catch (e) {}
+
   // 1) hide ad slots
   var css = [
     'ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-slot',
