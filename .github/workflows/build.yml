@@ -558,6 +558,7 @@ jobs:
           package com.village.tracker;
 
           import android.app.Activity;
+          import android.content.Context;
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Handler;
@@ -605,6 +606,7 @@ jobs:
             private WebChromeClient.CustomViewCallback customCb;
             private String script = "";
             private boolean inBg = false;
+            private boolean lastPlaying = false;
             private final Handler handler = new Handler(Looper.getMainLooper());
             private final Runnable poll = new Runnable() {
               @Override
@@ -614,6 +616,7 @@ jobs:
                     @Override
                     public void onReceiveValue(String r) {
                       if (inBg) return;
+                      lastPlaying = "true".equals(r);
                       if ("true".equals(r)) {
                         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                       } else {
@@ -625,6 +628,17 @@ jobs:
                 handler.postDelayed(this, 3000);
               }
             };
+            private static class BgWebView extends WebView {
+              BgWebView(Context c) {
+                super(c);
+              }
+
+              @Override
+              protected void onWindowVisibilityChanged(int visibility) {
+                if (visibility != View.GONE) super.onWindowVisibilityChanged(View.VISIBLE);
+              }
+            }
+
             static VideoActivity live;
 
             static void stopFromService() {
@@ -734,7 +748,7 @@ jobs:
               }
               root = new FrameLayout(this);
               root.setBackgroundColor(0xFF000000);
-              web = new WebView(this);
+              web = new BgWebView(this);
               root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
               setContentView(root);
               if (Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -848,6 +862,7 @@ jobs:
                 web.onPause();
                 return;
               }
+              if (lastPlaying) return;
               web.evaluateJavascript("(function(){var v=document.querySelector('video');return !!(v&&!v.paused&&!v.ended)})()", new ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String r) {
